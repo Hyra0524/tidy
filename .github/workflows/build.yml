@@ -1,0 +1,113 @@
+# TIDY 앱 자동 빌드 — main 브랜치에 올리거나, Actions 탭에서 [Run workflow]를 누르면 실행
+name: Build TIDY (APK + IPA)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  android:
+    name: Android APK
+    runs-on: ubuntu-latest
+    env:
+      KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: 패키지 설치
+        run: npm install
+
+      - name: 안드로이드 프로젝트 만들기 + 아이콘/시작화면
+        run: |
+          npx cap add android
+          npx @capacitor/assets generate --android --iconBackgroundColor "#5f7a4f" --splashBackgroundColor "#5f7a4f"
+          npx cap sync android
+
+      - name: 테스트용 APK 빌드 (바로 설치 가능)
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: 출시용 서명 APK/AAB 빌드 (서명 키 Secrets가 있을 때만)
+        if: env.KEYSTORE_BASE64 != ''
+        working-directory: android
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 -d > app/release.keystore
+          cat >> app/build.gradle <<'GRADLE'
+          android {
+              signingConfigs {
+                  release {
+                      storeFile file('release.keystore')
+                      storePassword System.getenv('KEYSTORE_PASSWORD')
+                      keyAlias System.getenv('KEY_ALIAS')
+                      keyPassword System.getenv('KEY_PASSWORD')
+                  }
+              }
+              buildTypes { release { signingConfig signingConfigs.release } }
+          }
+          GRADLE
+          ./gradlew assembleRelease bundleRelease
+
+      - name: 결과 파일 모으기
+        run: |
+          mkdir -p out
+          cp android/app/build/outputs/apk/debug/app-debug.apk out/TIDY-debug.apk
+          if [ -f android/app/build/outputs/apk/release/app-release.apk ]; then cp android/app/build/outputs/apk/release/app-release.apk out/TIDY-release.apk; fi
+          if [ -f android/app/build/outputs/bundle/release/app-release.aab ]; then cp android/app/build/outputs/bundle/release/app-release.aab out/TIDY-release.aab; fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TIDY-android
+          path: out/
+
+  ios:
+    name: iOS IPA (서명 없음)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: 패키지 설치
+        run: npm install
+
+      - name: iOS 프로젝트 만들기 + 아이콘/시작화면
+        run: |
+          npx cap add ios
+          npx @capacitor/assets generate --ios --iconBackgroundColor "#5f7a4f" --splashBackgroundColor "#5f7a4f"
+          npx cap sync ios
+
+      - name: 서명 없이 빌드
+        run: |
+          cd ios/App
+          if [ -d App.xcworkspace ]; then TARGET="-workspace App.xcworkspace"; else TARGET="-project App.xcodeproj"; fi
+          xcodebuild $TARGET -scheme App -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/App.xcarchive" archive \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+
+      - name: IPA로 포장
+        run: |
+          mkdir -p out Payload
+          cp -R "$RUNNER_TEMP/App.xcarchive/Products/Applications/App.app" Payload/
+          zip -qry out/TIDY-unsigned.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TIDY-ios
+          path: out/
