@@ -1,0 +1,8 @@
+{
+  "appId": "com.tidy.puzzle",
+  "appName": "TIDY",
+  "webDir": "www",
+  "backgroundColor": "#5f7a4f",
+  "android": { "allowMixedContent": false },
+  "ios": { "contentInset": "never" }
+}
